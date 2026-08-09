@@ -86,7 +86,13 @@ function renderWebsiteList() {
             <td>${site.domain}</td>
             <td>:${site.port || '8080'}</td>
             <td>${site.root_path}</td>
-            <td>PHP ${site.php_version}</td>
+            <td>
+                ${site.site_type === 'nodejs'
+                    ? 'Node.js' + (site.node_running
+                        ? '<br><small style="color:#27ae60">进程运行中</small>'
+                        : '<br><small style="color:#e74c3c">进程未运行</small>')
+                    : 'PHP ' + (site.php_version || '')}
+            </td>
             <td>
                 <span class="badge ${site.status === 'running' ? 'badge-success' : 'badge-error'}">
                     ${site.status === 'running' ? '运行中' : '已停止'}
@@ -136,10 +142,24 @@ function showCreateModal() {
     document.getElementById('port').value = '8080';
     document.getElementById('root').value = '';
     document.getElementById('php_version').value = '8.0';
+    document.getElementById('site_type').value = 'php';
+    document.getElementById('node_start_cmd').value = '';
+    document.getElementById('app_port').value = '3000';
     document.getElementById('create_database').checked = false;
     document.getElementById('rewrite_template').value = '';
     document.getElementById('rewrite_rules').value = '';
-    document.getElementById('create-db-group').style.display = 'block';
+    toggleSiteType('php');
+}
+
+// 切换运行环境：PHP / Node.js
+function toggleSiteType(type) {
+    const isNode = type === 'nodejs';
+    document.getElementById('php-version-group').style.display = isNode ? 'none' : 'block';
+    document.getElementById('create-db-group').style.display = isNode ? 'none' : 'block';
+    document.getElementById('rewrite-template-group').style.display = isNode ? 'none' : 'block';
+    document.getElementById('rewrite-rules-group').style.display = isNode ? 'none' : 'block';
+    document.getElementById('node-cmd-group').style.display = isNode ? 'block' : 'none';
+    document.getElementById('node-port-group').style.display = isNode ? 'block' : 'none';
 }
 
 // 隐藏创建弹窗
@@ -169,6 +189,9 @@ document.getElementById('create-form').addEventListener('submit', async (e) => {
     const php_version = document.getElementById('php_version').value;
     const create_database = document.getElementById('create_database').checked;
     const rewrite_rules = document.getElementById('rewrite_rules').value;
+    const site_type = document.getElementById('site_type').value;
+    const node_start_cmd = document.getElementById('node_start_cmd').value;
+    const app_port = document.getElementById('app_port').value;
     
     try {
         showLoading('正在创建网站...');
@@ -180,7 +203,10 @@ document.getElementById('create-form').addEventListener('submit', async (e) => {
                 root,
                 php_version,
                 create_database,
-                rewrite_rules
+                rewrite_rules,
+                site_type,
+                node_start_cmd,
+                app_port: parseInt(app_port || 3000)
             })
         });
         

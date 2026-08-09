@@ -266,6 +266,16 @@ install_termux() {
         exit 1
     fi
 
+    # 安装 Node.js 运行时（供 Node.js 网站使用，失败不阻塞面板安装）
+    echo -e "  ${CYAN}正在安装 Node.js 运行时...${NC}"
+    if command -v node >/dev/null 2>&1; then
+        print_success "Node.js 已安装: $(node --version 2>/dev/null)"
+    elif pkg install -y nodejs >/dev/null 2>&1; then
+        print_success "Node.js 安装完成: $(node --version 2>/dev/null)"
+    else
+        print_warning "Node.js 安装失败，面板仍可使用，但无法创建 Node.js 网站"
+    fi
+
     # 步骤 3: 下载面板
     print_step 3 $total_steps "下载面板文件"
     echo -e "  ${CYAN}正在从 GitHub 下载 ZeroPanel...${NC}"

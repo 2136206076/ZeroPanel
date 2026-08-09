@@ -1,5 +1,17 @@
 # ZeroPanel Termux 轻量版更新日志
 
+## v2.0.25
+
+### 新增功能
+
+- **Node.js 网站托管**
+  - 创建网站时可选「运行环境」（PHP / Node.js），Node.js 站点由 Nginx 反代到本机 Node 应用端口，支持 WebSocket
+  - 面板内置 Node 应用进程管理（nohup + PID 文件），支持启动、停止、重启与进程存活检测，不依赖 systemd
+  - 安装脚本自动安装 Node.js 运行时（Termux 版 `pkg` 安装），安装失败不阻塞面板安装
+  - 网站列表展示 Node 站点进程运行状态
+
+---
+
 ## v2.0.24
 
 ### 修复

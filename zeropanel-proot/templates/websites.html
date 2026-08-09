@@ -185,11 +185,28 @@
                     <small class="form-hint">网站文件存放目录</small>
                 </div>
                 <div class="form-group">
+                    <label>运行环境</label>
+                    <select id="site_type" name="site_type" onchange="toggleSiteType(this.value)">
+                        <option value="php">PHP 网站</option>
+                        <option value="nodejs">Node.js 网站</option>
+                    </select>
+                </div>
+                <div class="form-group" id="php-version-group">
                     <label>PHP版本</label>
                     <select id="php_version" name="php_version">
                         <option value="8.0">PHP 8.0</option>
                         <option value="7.4">PHP 7.4</option>
                     </select>
+                </div>
+                <div class="form-group" id="node-cmd-group" style="display:none;">
+                    <label>Node 启动命令</label>
+                    <input type="text" id="node_start_cmd" name="node_start_cmd" placeholder="例如: node server.js">
+                    <small class="form-hint">在网站根目录下执行的启动命令</small>
+                </div>
+                <div class="form-group" id="node-port-group" style="display:none;">
+                    <label>Node 应用端口</label>
+                    <input type="number" id="app_port" name="app_port" min="1" max="65535" value="3000">
+                    <small class="form-hint">Node 应用监听的本机端口，Nginx 反代到该端口</small>
                 </div>
                 <div class="form-group" id="create-db-group">
                     <label class="checkbox-label">
@@ -199,7 +216,7 @@
                     </label>
                     <small class="form-hint">为网站自动创建同名数据库和用户</small>
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="rewrite-template-group">
                     <label>伪静态规则</label>
                     <select id="rewrite_template" onchange="applyRewriteTemplate(this.value)">
                         <option value="">自定义</option>
@@ -209,7 +226,7 @@
                         <option value="typecho">Typecho</option>
                     </select>
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="rewrite-rules-group">
                     <textarea id="rewrite_rules" name="rewrite_rules" rows="6" placeholder="输入伪静态规则，留空则不设置"></textarea>
                     <small class="form-hint">选择常见模板会自动填充，也可手动编辑</small>
                 </div>

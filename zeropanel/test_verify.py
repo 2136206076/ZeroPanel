@@ -141,6 +141,16 @@ def main():
     config_with_space = generate_nginx_config('example.com', '/home/user/my www/example.com', '8.0', 8080)
     test('含空格根目录已加引号', 'root "/home/user/my www/example.com";' in config_with_space)
 
+    # Node.js Nginx 配置生成
+    node_config = generate_nginx_config('node.example.com', '/home/user/www/node.example.com', '8.0', 8081, site_type='nodejs', app_port=3000)
+    test('Node 配置含 proxy_pass 反代', 'proxy_pass http://127.0.0.1:3000;' in node_config)
+    test('Node 配置不含 fastcgi', 'fastcgi_pass' not in node_config)
+    test('Node 配置含 WebSocket 升级头', 'proxy_set_header Upgrade $http_upgrade;' in node_config)
+    # 默认 PHP 配置不受影响
+    php_config = generate_nginx_config('php.example.com', '/home/user/www/php.example.com', '8.0', 8082)
+    test('默认 PHP 配置仍走 fastcgi', 'fastcgi_pass' in php_config)
+    test('默认 PHP 配置不含 proxy_pass', 'proxy_pass' not in php_config)
+
     # 7. 安全解压更新包
     print('\n7. 安全解压更新包')
     tmpdir = Path(tempfile.mkdtemp())
@@ -376,6 +386,77 @@ def main():
     test('云更新备份位于统一备份根目录下', str(backup_app.UPDATE_BACKUP_DIR).startswith(str(backup_app.BACKUP_ROOT) + os.sep))
     test('统一备份根目录位于用户主目录下', str(backup_app.BACKUP_ROOT).startswith(str(Path.home()) + os.sep))
     test('云更新备份目录不在面板目录内', not str(backup_app.UPDATE_BACKUP_DIR).startswith(str(backup_app.BASE_DIR) + os.sep))
+
+    # 15. Node.js 网站功能
+    print('\n15. Node.js 网站功能')
+    import uuid as _uuid
+    import sqlite3 as _sqlite
+    node_suffix = _uuid.uuid4().hex[:8]
+    node_domain = f'node-{node_suffix}.local'
+    php_domain = f'php-{node_suffix}.local'
+    node_nginx_tmp = Path(tempfile.mkdtemp())
+    old_nginx_dir = backup_app.NGINX_CONF_DIR
+    old_node_check = backup_app._is_node_installed
+    backup_app.NGINX_CONF_DIR = node_nginx_tmp
+    backup_app._is_node_installed = lambda: (True, 'v18.20.0')
+    # 清理历史测试残留的 Node/PHP 测试网站记录
+    cleanup_conn = _sqlite.connect(str(backup_app.DB_PATH))
+    cleanup_conn.execute("DELETE FROM websites WHERE domain LIKE 'node-%' OR domain LIKE 'php-%'")
+    cleanup_conn.commit()
+    cleanup_conn.close()
+    try:
+        with backup_app.app.test_client() as c:
+            c.post('/api/login', json={'username': 'admin', 'password': 'admin123'})
+
+            # 空启动命令被拒绝
+            resp = c.post('/api/websites', json={
+                'domain': node_domain, 'port': 9091, 'root': str(node_nginx_tmp / 'node-site'),
+                'site_type': 'nodejs', 'node_start_cmd': '', 'app_port': 3000
+            })
+            test('Node 空启动命令被拒绝', not resp.get_json()['success'])
+
+            # 正常创建 Node 网站
+            resp = c.post('/api/websites', json={
+                'domain': node_domain, 'port': 9091, 'root': str(node_nginx_tmp / 'node-site'),
+                'site_type': 'nodejs', 'node_start_cmd': 'node server.js', 'app_port': 3000
+            })
+            data = resp.get_json()
+            test('创建 Node 网站成功', data.get('success'))
+
+            # 数据库记录
+            conn = _sqlite.connect(str(backup_app.DB_PATH))
+            cur = conn.cursor()
+            cur.execute('SELECT site_type, node_start_cmd, app_port FROM websites WHERE domain=?', (node_domain,))
+            row = cur.fetchone()
+            test('数据库记录 site_type=nodejs', row is not None and row[0] == 'nodejs')
+            test('数据库记录启动命令', row is not None and row[1] == 'node server.js')
+            test('数据库记录应用端口', row is not None and row[2] == 3000)
+            conn.close()
+
+            # 生成的 Nginx 配置
+            conf = node_nginx_tmp / f'{node_domain.replace(":", "_").replace("/", "_")}_9091.conf'
+            test('Node 配置文件已生成', conf.exists())
+            if conf.exists():
+                content = conf.read_text(encoding='utf-8')
+                test('Node 配置含 proxy_pass 反代', 'proxy_pass http://127.0.0.1:3000;' in content)
+                test('Node 配置不含 fastcgi', 'fastcgi_pass' not in content)
+
+            # 默认 PHP 网站不受影响（不传 site_type）
+            resp = c.post('/api/websites', json={'domain': php_domain, 'port': 9092, 'root': str(node_nginx_tmp / 'php-site')})
+            data = resp.get_json()
+            test('默认 PHP 网站创建成功', data.get('success'))
+            php_conf = node_nginx_tmp / f'{php_domain}_9092.conf'
+            if php_conf.exists():
+                content = php_conf.read_text(encoding='utf-8')
+                test('默认 PHP 配置仍走 fastcgi', 'fastcgi_pass' in content)
+    finally:
+        backup_app.NGINX_CONF_DIR = old_nginx_dir
+        backup_app._is_node_installed = old_node_check
+        shutil.rmtree(node_nginx_tmp, ignore_errors=True)
+        conn = _sqlite.connect(str(backup_app.DB_PATH))
+        conn.execute('DELETE FROM websites WHERE domain IN (?, ?)', (node_domain, php_domain))
+        conn.commit()
+        conn.close()
 
     print('\n' + '=' * 50)
     print(f'验证完成：通过 {PASS} 项，失败 {FAIL} 项')

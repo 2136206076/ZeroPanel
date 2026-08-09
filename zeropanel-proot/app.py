@@ -7,6 +7,7 @@ ZeroPanel v2.0 - 轻量级建站面板
 
 import os
 import re
+import shlex
 import ipaddress
 import json
 import time
@@ -46,6 +47,9 @@ BACKUP_ROOT = Path('/var/lib/zeropanel_backups')
 # 云更新备份目录（统一备份根目录下）
 UPDATE_BACKUP_DIR = BACKUP_ROOT / 'update_backup'
 UPLOAD_DIR = DATA_DIR / 'uploads'
+# Node.js 进程管理目录：PID 文件与 Node 应用日志
+NODE_RUN_DIR = DATA_DIR / 'run'
+NODE_LOG_DIR = DATA_DIR / 'logs'
 # 网站根目录：文件管理默认打开目录与创建网站根目录均以此为基准
 WWW_DIR = Path('/var/www')
 
@@ -174,6 +178,9 @@ def init_db():
             db_name TEXT DEFAULT '',
             db_user TEXT DEFAULT '',
             db_password TEXT DEFAULT '',
+            site_type TEXT DEFAULT 'php',
+            node_start_cmd TEXT DEFAULT '',
+            app_port INTEGER DEFAULT 3000,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
@@ -190,6 +197,12 @@ def init_db():
             cursor.execute("ALTER TABLE websites ADD COLUMN status TEXT DEFAULT 'stopped'")
         if 'rewrite_rules' not in columns:
             cursor.execute("ALTER TABLE websites ADD COLUMN rewrite_rules TEXT DEFAULT ''")
+        if 'site_type' not in columns:
+            cursor.execute("ALTER TABLE websites ADD COLUMN site_type TEXT DEFAULT 'php'")
+        if 'node_start_cmd' not in columns:
+            cursor.execute("ALTER TABLE websites ADD COLUMN node_start_cmd TEXT DEFAULT ''")
+        if 'app_port' not in columns:
+            cursor.execute('ALTER TABLE websites ADD COLUMN app_port INTEGER DEFAULT 3000')
         if 'db_name' not in columns:
             cursor.execute("ALTER TABLE websites ADD COLUMN db_name TEXT DEFAULT ''")
         if 'db_user' not in columns:
@@ -625,10 +638,37 @@ def get_nginx_disabled_path(domain, port=8080):
     return NGINX_CONF_DIR / f'{safe_domain}_{port}.conf.disabled'
 
 
-def generate_nginx_config(domain, root_path, php_version='8.0', port=8080, rewrite_rules=''):
-    """生成 Nginx 配置"""
-    php_sock = _php_fpm_socket(php_version)
+def generate_nginx_config(domain, root_path, php_version='8.0', port=8080, rewrite_rules='', site_type='php', app_port=3000):
+    """生成 Nginx 配置：site_type='php' 走 fastcgi，site_type='nodejs' 反代到本机 Node 应用端口"""
     log_dir = _nginx_log_dir()
+
+    # Node.js 站点：反代到 127.0.0.1:<app_port>
+    if site_type == 'nodejs':
+        config_lines = [
+            'server {',
+            '    listen ' + str(port) + ';',
+            '    listen [::]:' + str(port) + ' ipv6only=on;',
+            '    server_name ' + domain + ';',
+            '',
+            '    location / {',
+            '        proxy_pass http://127.0.0.1:' + str(app_port) + ';',
+            '        proxy_http_version 1.1;',
+            '        proxy_set_header Host $host;',
+            '        proxy_set_header X-Real-IP $remote_addr;',
+            '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+            '        proxy_set_header X-Forwarded-Proto $scheme;',
+            '        proxy_set_header Upgrade $http_upgrade;',
+            '        proxy_set_header Connection "upgrade";',
+            '    }',
+            '',
+            '    access_log ' + str(log_dir / (domain + '.access.log')) + ';',
+            '    error_log ' + str(log_dir / (domain + '.error.log')) + ';',
+            '}',
+            ''
+        ]
+        return '\n'.join(config_lines)
+
+    php_sock = _php_fpm_socket(php_version)
 
     config_lines = [
         'server {',
@@ -669,6 +709,117 @@ def generate_nginx_config(domain, root_path, php_version='8.0', port=8080, rewri
     ])
 
     return '\n'.join(config_lines)
+
+
+# ==================== Node.js 进程管理辅助函数 ====================
+
+def _node_pid_file(domain):
+    """返回 Node 应用 PID 文件路径"""
+    return NODE_RUN_DIR / (get_safe_domain(domain) + '.pid')
+
+
+def _node_log_file(domain):
+    """返回 Node 应用日志文件路径"""
+    return NODE_LOG_DIR / (get_safe_domain(domain) + '.log')
+
+
+def _pid_alive(pid):
+    """判断 PID 对应的进程是否存活"""
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError, PermissionError):
+        return False
+
+
+def _is_node_installed():
+    """检测 Node.js 运行时是否安装，返回 (installed, version)"""
+    success, stdout, _ = run_command(['node', '--version'])
+    if success and stdout:
+        return True, stdout
+    return False, ''
+
+
+def _is_node_running(domain):
+    """检测 Node 应用进程是否存活"""
+    pid_file = _node_pid_file(domain)
+    if not pid_file.exists():
+        return False
+    try:
+        pid = int(pid_file.read_text().strip())
+    except ValueError:
+        return False
+    return _pid_alive(pid)
+
+
+def _start_node_app(domain, root, start_cmd, app_port):
+    """后台启动 Node 应用，返回 (success, message)"""
+    NODE_RUN_DIR.mkdir(parents=True, exist_ok=True)
+    NODE_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    pid_file = _node_pid_file(domain)
+    log_file = _node_log_file(domain)
+
+    if pid_file.exists():
+        try:
+            old_pid = int(pid_file.read_text().strip())
+            if _pid_alive(old_pid):
+                return False, 'Node 应用已在运行'
+        except ValueError:
+            pass
+
+    try:
+        with open(log_file, 'a', encoding='utf-8') as logf:
+            proc = subprocess.Popen(
+                ['bash', '-c', f'cd {shlex.quote(root)} && exec {start_cmd}'],
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                start_new_session=True
+            )
+        pid_file.write_text(str(proc.pid))
+    except Exception as e:
+        return False, 'Node 应用启动失败: ' + str(e)
+
+    time.sleep(1.5)
+    if not _pid_alive(proc.pid):
+        return False, 'Node 应用启动失败，请检查启动命令与日志: ' + str(log_file)
+    return True, 'Node 应用已启动'
+
+
+def _stop_node_app(domain, root):
+    """停止 Node 应用进程（先按 PID，再按根目录兜底）"""
+    pid_file = _node_pid_file(domain)
+    pid = None
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text().strip())
+        except ValueError:
+            pid = None
+
+    if pid and _pid_alive(pid):
+        try:
+            os.killpg(pid, 15)
+        except (OSError, ProcessLookupError):
+            try:
+                os.kill(pid, 15)
+            except (OSError, ProcessLookupError):
+                pass
+        for _ in range(10):
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.2)
+        if _pid_alive(pid):
+            try:
+                os.kill(pid, 9)
+            except (OSError, ProcessLookupError):
+                pass
+
+    if root:
+        run_command(['pkill', '-f', root])
+
+    try:
+        pid_file.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 # ==================== 数据库站点辅助函数 ====================
@@ -867,13 +1018,15 @@ def api_list_websites():
         cursor = conn.cursor()
         cursor.execute(
             'SELECT id, domain, root_path, php_version, status, port, rewrite_rules, '
-            'db_name, db_user, db_password, created_at FROM websites ORDER BY created_at DESC'
+            'db_name, db_user, db_password, site_type, node_start_cmd, app_port, created_at '
+            'FROM websites ORDER BY created_at DESC'
         )
         rows = cursor.fetchall()
         conn.close()
 
         websites = []
         for row in rows:
+            site_type = row[10] or 'php'
             websites.append({
                 'id': row[0],
                 'domain': row[1],
@@ -885,7 +1038,11 @@ def api_list_websites():
                 'db_name': row[7] or '',
                 'db_user': row[8] or '',
                 'db_password': row[9] or '',
-                'created_at': row[10]
+                'site_type': site_type,
+                'node_start_cmd': row[11] or '',
+                'app_port': row[12] or 3000,
+                'node_running': _is_node_running(row[1]) if site_type == 'nodejs' else False,
+                'created_at': row[13]
             })
 
         return jsonify({'websites': websites})
@@ -903,9 +1060,28 @@ def api_create_website():
     php_version = data.get('php_version', '8.0')
     rewrite_rules = data.get('rewrite_rules', '')
     create_database = data.get('create_database', False)
-    
+    site_type = data.get('site_type', 'php')
+    node_start_cmd = data.get('node_start_cmd', '').strip()
+    app_port = data.get('app_port', 3000)
+
+    if site_type not in ('php', 'nodejs'):
+        return jsonify({'success': False, 'message': '运行环境不正确'})
+
     if not domain:
         return jsonify({'success': False, 'message': '域名不能为空'})
+    
+    if site_type == 'nodejs':
+        if not node_start_cmd:
+            return jsonify({'success': False, 'message': 'Node 应用启动命令不能为空'})
+        installed, _ = _is_node_installed()
+        if not installed:
+            return jsonify({'success': False, 'message': 'Node.js 运行时未安装，请重新运行安装脚本'})
+        try:
+            app_port = int(app_port)
+        except Exception:
+            return jsonify({'success': False, 'message': '应用端口格式不正确'})
+        if app_port < 1 or app_port > 65535:
+            return jsonify({'success': False, 'message': '应用端口范围必须在 1-65535 之间'})
     
     # 验证端口范围
     try:
@@ -955,7 +1131,7 @@ def api_create_website():
         return jsonify({'success': False, 'message': '创建目录失败: ' + str(e)})
 
     # 生成 Nginx 配置
-    config_content = generate_nginx_config(domain, root, php_version, port, rewrite_rules)
+    config_content = generate_nginx_config(domain, root, php_version, port, rewrite_rules, site_type, app_port)
     config_file = get_nginx_config_path(domain, port)
 
     try:
@@ -981,9 +1157,10 @@ def api_create_website():
     try:
         cursor.execute(
             'INSERT INTO websites (id, domain, root_path, php_version, status, port, rewrite_rules, '
-            'db_name, db_user, db_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (website_id, domain, root, php_version, 'running', port, rewrite_rules,
-             db_name, db_user, db_password)
+            'db_name, db_user, db_password, site_type, node_start_cmd, app_port) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (website_id, domain, root, php_version if site_type == 'php' else '', 'running', port, rewrite_rules,
+             db_name, db_user, db_password, site_type, node_start_cmd, app_port)
         )
         conn.commit()
     except sqlite3.IntegrityError:
@@ -1019,7 +1196,7 @@ def api_delete_website(website_id):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(
-        'SELECT domain, root_path, port, db_name, db_user FROM websites WHERE id = ?',
+        'SELECT domain, root_path, port, db_name, db_user, site_type FROM websites WHERE id = ?',
         (website_id,)
     )
     row = cursor.fetchone()
@@ -1028,7 +1205,11 @@ def api_delete_website(website_id):
         conn.close()
         return jsonify({'success': False, 'message': '网站不存在'})
 
-    domain, root_path, port, db_name, db_user = row
+    domain, root_path, port, db_name, db_user, site_type = row
+
+    # Node 站点先停止应用进程
+    if site_type == 'nodejs':
+        _stop_node_app(domain, root_path)
 
     # 删除 Nginx 配置（正常和停止状态）
     config_file = get_nginx_config_path(domain, port)
@@ -1070,7 +1251,8 @@ def api_start_website(website_id):
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(
-        'SELECT domain, root_path, php_version, port, rewrite_rules FROM websites WHERE id = ?',
+        'SELECT domain, root_path, php_version, port, rewrite_rules, site_type, node_start_cmd, app_port '
+        'FROM websites WHERE id = ?',
         (website_id,)
     )
     row = cursor.fetchone()
@@ -1079,7 +1261,21 @@ def api_start_website(website_id):
         conn.close()
         return jsonify({'success': False, 'message': '网站不存在'})
 
-    domain, root_path, php_version, port, rewrite_rules = row
+    domain, root_path, php_version, port, rewrite_rules, site_type, node_start_cmd, app_port = row
+
+    # Node 站点：先启动应用进程，成功后再启用 Nginx 反代
+    if site_type == 'nodejs':
+        if not node_start_cmd:
+            conn.close()
+            return jsonify({'success': False, 'message': 'Node 应用启动命令为空，请编辑网站后重试'})
+        installed, _ = _is_node_installed()
+        if not installed:
+            conn.close()
+            return jsonify({'success': False, 'message': 'Node.js 运行时未安装，请重新运行安装脚本'})
+        ok, msg = _start_node_app(domain, root_path, node_start_cmd, app_port)
+        if not ok:
+            conn.close()
+            return jsonify({'success': False, 'message': msg})
 
     config_file = get_nginx_config_path(domain, port)
     disabled_file = get_nginx_disabled_path(domain, port)
@@ -1090,7 +1286,7 @@ def api_start_website(website_id):
             disabled_file.rename(config_file)
         else:
             # 配置文件不存在，重新生成
-            config_content = generate_nginx_config(domain, root_path, php_version, port, rewrite_rules or '')
+            config_content = generate_nginx_config(domain, root_path, php_version, port, rewrite_rules or '', site_type, app_port)
             try:
                 NGINX_CONF_DIR.mkdir(parents=True, exist_ok=True)
                 config_file.write_text(config_content)
@@ -1119,14 +1315,19 @@ def api_stop_website(website_id):
     """停止网站"""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-    cursor.execute('SELECT domain, port FROM websites WHERE id = ?', (website_id,))
+    cursor.execute('SELECT domain, root_path, port, site_type FROM websites WHERE id = ?', (website_id,))
     row = cursor.fetchone()
 
     if not row:
         conn.close()
         return jsonify({'success': False, 'message': '网站不存在'})
 
-    domain, port = row
+    domain, root_path, port, site_type = row
+
+    # Node 站点先停止应用进程
+    if site_type == 'nodejs':
+        _stop_node_app(domain, root_path)
+
     config_file = get_nginx_config_path(domain, port)
     disabled_file = get_nginx_disabled_path(domain, port)
 
@@ -1173,14 +1374,17 @@ def api_restart_website(website_id):
 @app.route('/api/websites/<website_id>', methods=['PUT'])
 @login_required
 def api_update_website(website_id):
-    """编辑网站（目前支持修改伪静态规则）"""
+    """编辑网站（支持修改伪静态规则；Node 站点支持修改启动命令与应用端口）"""
     data = request.get_json()
     rewrite_rules = data.get('rewrite_rules')
+    node_start_cmd = data.get('node_start_cmd')
+    app_port = data.get('app_port')
 
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute(
-        'SELECT domain, root_path, php_version, port, rewrite_rules FROM websites WHERE id = ?',
+        'SELECT domain, root_path, php_version, port, rewrite_rules, site_type, node_start_cmd, app_port '
+        'FROM websites WHERE id = ?',
         (website_id,)
     )
     row = cursor.fetchone()
@@ -1188,19 +1392,53 @@ def api_update_website(website_id):
         conn.close()
         return jsonify({'success': False, 'message': '网站不存在'})
 
-    domain, root_path, php_version, port, current_rules = row
+    domain, root_path, php_version, port, current_rules, site_type, current_node_cmd, current_app_port = row
 
-    if rewrite_rules is not None and rewrite_rules != current_rules:
-        cursor.execute(
-            'UPDATE websites SET rewrite_rules = ? WHERE id = ?',
-            (rewrite_rules, website_id)
-        )
+    changed = False
+    config_changed = False
+
+    # 修改伪静态规则（PHP 站点）
+    if site_type == 'php' and rewrite_rules is not None and rewrite_rules != current_rules:
+        cursor.execute('UPDATE websites SET rewrite_rules = ? WHERE id = ?', (rewrite_rules, website_id))
+        current_rules = rewrite_rules
+        changed = True
+        config_changed = True
+
+    # 修改 Node 启动命令 / 应用端口
+    if site_type == 'nodejs':
+        new_cmd = node_start_cmd.strip() if isinstance(node_start_cmd, str) else None
+        if isinstance(node_start_cmd, str):
+            if not new_cmd:
+                conn.close()
+                return jsonify({'success': False, 'message': 'Node 应用启动命令不能为空'})
+            if new_cmd != current_node_cmd:
+                cursor.execute('UPDATE websites SET node_start_cmd = ? WHERE id = ?', (new_cmd, website_id))
+                current_node_cmd = new_cmd
+                changed = True
+                config_changed = True
+        if app_port is not None:
+            try:
+                new_app_port = int(app_port)
+            except Exception:
+                conn.close()
+                return jsonify({'success': False, 'message': '应用端口格式不正确'})
+            if new_app_port < 1 or new_app_port > 65535:
+                conn.close()
+                return jsonify({'success': False, 'message': '应用端口范围必须在 1-65535 之间'})
+            if new_app_port != current_app_port:
+                cursor.execute('UPDATE websites SET app_port = ? WHERE id = ?', (new_app_port, website_id))
+                current_app_port = new_app_port
+                changed = True
+                config_changed = True
+
+    if changed:
         conn.commit()
 
+    if config_changed:
         # 重新生成配置文件
         config_file = get_nginx_config_path(domain, port)
         if config_file.exists():
-            config_content = generate_nginx_config(domain, root_path, php_version, port, rewrite_rules)
+            config_content = generate_nginx_config(domain, root_path, php_version, port, current_rules or '', site_type, current_app_port)
             try:
                 config_file.write_text(config_content)
                 run_command(['nginx', '-s', 'reload'])
@@ -1208,8 +1446,24 @@ def api_update_website(website_id):
                 conn.close()
                 return jsonify({'success': False, 'message': '更新配置失败: ' + str(e)})
 
+        # Node 站点：进程运行中则按新配置重启
+        if site_type == 'nodejs' and _is_node_running(domain):
+            _stop_node_app(domain, root_path)
+            ok, msg = _start_node_app(domain, root_path, current_node_cmd, current_app_port)
+            if not ok:
+                conn.close()
+                return jsonify({'success': True, 'message': '配置已更新，但应用重启失败: ' + msg})
+
     conn.close()
     return jsonify({'success': True, 'message': '网站已更新'})
+
+
+@app.route('/api/system/node-runtime', methods=['GET'])
+@login_required
+def api_get_node_runtime():
+    """获取 Node.js 运行时信息"""
+    installed, version = _is_node_installed()
+    return jsonify({'success': True, 'installed': installed, 'version': version})
 
 
 @app.route('/api/websites/<website_id>/db', methods=['GET'])
