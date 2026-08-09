@@ -244,7 +244,7 @@ uninstall_termux() {
 
 # 安装流程
 install_termux() {
-    local total_steps=9
+    local total_steps=10
 
     # 步骤 1: 更新软件源
     print_step 1 $total_steps "更新软件源"
@@ -258,6 +258,7 @@ install_termux() {
 
     # 步骤 2: 安装系统依赖
     print_step 2 $total_steps "安装系统依赖"
+    echo -e "  ${YELLOW}此步骤需下载并安装大量软件包，耗时较长，请耐心等待${NC}"
     echo -e "  ${CYAN}正在安装 Python、Nginx、MariaDB、PHP-FPM、curl、unzip...${NC}"
     if pkg install -y python nginx mariadb php-fpm curl unzip zip 2>&1 | tail -n 3; then
         print_success "系统依赖安装完成"
@@ -266,18 +267,22 @@ install_termux() {
         exit 1
     fi
 
-    # 安装 Node.js 运行时（供 Node.js 网站使用，失败不阻塞面板安装）
-    echo -e "  ${CYAN}正在安装 Node.js 运行时...${NC}"
+    # 步骤 3: 安装 Node.js 运行时（供 Node.js 网站使用，失败不阻塞面板安装）
+    print_step 3 $total_steps "安装 Node.js 运行时"
     if command -v node >/dev/null 2>&1; then
         print_success "Node.js 已安装: $(node --version 2>/dev/null)"
-    elif pkg install -y nodejs >/dev/null 2>&1; then
-        print_success "Node.js 安装完成: $(node --version 2>/dev/null)"
     else
-        print_warning "Node.js 安装失败，面板仍可使用，但无法创建 Node.js 网站"
+        echo -e "  ${CYAN}正在安装 Node.js，安装过程实时输出如下，请耐心等待${NC}"
+        echo -e "  ${YELLOW}若长时间无响应（如网络异常），最多等待 10 分钟后自动跳过${NC}"
+        if timeout 600 pkg install -y nodejs 2>&1; then
+            print_success "Node.js 安装完成: $(node --version 2>/dev/null)"
+        else
+            print_warning "Node.js 安装失败或超时，面板仍可使用，但无法创建 Node.js 网站"
+        fi
     fi
 
-    # 步骤 3: 下载面板
-    print_step 3 $total_steps "下载面板文件"
+    # 步骤 4: 下载面板
+    print_step 4 $total_steps "下载面板文件"
     echo -e "  ${CYAN}正在从 GitHub 下载 ZeroPanel...${NC}"
     echo -e "    下载地址: ${WHITE}$PANEL_DOWNLOAD_URL${NC}"
 
@@ -293,7 +298,7 @@ install_termux() {
     fi
 
     # 步骤 4: 解压面板
-    print_step 4 $total_steps "部署面板"
+    print_step 5 $total_steps "部署面板"
     echo -e "  ${CYAN}正在解压到 $PANEL_DIR...${NC}"
 
     if [ -d "$PANEL_DIR" ]; then
@@ -318,7 +323,7 @@ install_termux() {
     rm -rf "$tmp_dir"
 
     # 步骤 5: 安装 Python 依赖
-    print_step 5 $total_steps "安装 Python 依赖"
+    print_step 6 $total_steps "安装 Python 依赖"
     echo -e "  ${CYAN}正在安装 Flask 及相关库...${NC}"
     local pip_output
     if pip_output=$(pip3 install --break-system-packages flask flask-cors werkzeug 2>&1); then
@@ -332,7 +337,7 @@ install_termux() {
     fi
 
     # 步骤 6: 初始化 MariaDB
-    print_step 6 $total_steps "初始化 MariaDB"
+    print_step 7 $total_steps "初始化 MariaDB"
     echo -e "  ${CYAN}检查数据库目录...${NC}"
     if [ ! -d "$PREFIX/var/lib/mysql/mysql" ]; then
         echo -e "  ${CYAN}正在初始化数据库...${NC}"
@@ -347,7 +352,7 @@ install_termux() {
     fi
 
     # 步骤 7: 配置运行环境
-    print_step 7 $total_steps "配置运行环境"
+    print_step 8 $total_steps "配置运行环境"
     echo -e "  ${CYAN}正在创建目录...${NC}"
     mkdir -p "$WWW_DIR"
     mkdir -p "$DATA_DIR"
@@ -405,7 +410,7 @@ EOF
     print_success "Nginx 配置完成"
 
     # 步骤 8: 创建快捷命令
-    print_step 8 $total_steps "配置快捷命令"
+    print_step 9 $total_steps "配置快捷命令"
     echo -e "  ${CYAN}创建 zeropanel 命令...${NC}"
 
     mkdir -p "$HOME/bin"
@@ -606,7 +611,7 @@ SCRIPT
     export PATH="$HOME/bin:$PATH"
 
     # 步骤 9: 启动服务
-    print_step 9 $total_steps "启动服务"
+    print_step 10 $total_steps "启动服务"
     PY_CMD=$(detect_python_cmd)
 
     if ! pgrep -x mysqld > /dev/null && ! pgrep -x mariadbd > /dev/null; then
