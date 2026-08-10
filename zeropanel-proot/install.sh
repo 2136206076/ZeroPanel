@@ -350,19 +350,49 @@ install_proot() {
         print_warning "系统 ($OS_ID $OS_CODENAME) 不在 PHP 多版本源支持列表，仅可使用官方源自带的 PHP 版本"
     fi
 
-    # 步骤 2: 安装系统依赖
+    # 步骤 2: 安装系统依赖（分组安装，实时显示安装过程）
     print_step 2 $total_steps "安装系统依赖"
-    echo -e "  ${YELLOW}此步骤需下载并安装大量软件包，耗时较长，请耐心等待${NC}"
-    echo -e "  ${CYAN}正在安装 Nginx、MariaDB、PHP-FPM、Python3...${NC}"
-    local deps="python3 python3-pip nginx mariadb-server php-fpm php-mysql curl unzip cron"
-    if [ "$PHP_REPO_ADDED" = "1" ]; then
-        echo -e "  ${YELLOW}已启用 PHP 多版本源，将同时安装面板默认使用的 PHP 8.0 及常用扩展${NC}"
-        deps="$deps php8.0-fpm php8.0-mysql php8.0-curl php8.0-gd php8.0-mbstring php8.0-xml php8.0-zip php8.0-bcmath php8.0-opcache php8.0-intl"
-    fi
-    if apt-get install -y $deps 2>&1 | tail -n 3; then
-        print_success "系统依赖安装完成"
+    echo -e "  ${YELLOW}此步骤需下载并安装大量软件包，将分组实时显示安装过程，请耐心等待${NC}"
+
+    # 2.1 基础工具与 Python
+    echo -e "  ${CYAN}>>> [1/4] 正在安装基础工具与 Python (curl / unzip / cron / python3)...${NC}"
+    if apt-get install -y --no-install-recommends curl unzip cron python3 python3-pip 2>&1; then
+        print_success "基础工具与 Python 安装完成"
     else
-        print_error "系统依赖安装失败"
+        print_error "基础工具与 Python 安装失败"
+        exit 1
+    fi
+
+    # 2.2 Web 服务器
+    echo -e "  ${CYAN}>>> [2/4] 正在安装 Web 服务器 Nginx...${NC}"
+    if apt-get install -y --no-install-recommends nginx 2>&1; then
+        print_success "Nginx 安装完成"
+    else
+        print_error "Nginx 安装失败"
+        exit 1
+    fi
+
+    # 2.3 数据库（大包，单独提示）
+    echo -e "  ${CYAN}>>> [3/4] 正在安装 MariaDB 数据库...${NC}"
+    echo -e "  ${YELLOW}      MariaDB 数据包较大（百余 MB），下载安装可能需要数分钟，请耐心等待${NC}"
+    if apt-get install -y --no-install-recommends mariadb-server 2>&1; then
+        print_success "MariaDB 安装完成"
+    else
+        print_error "MariaDB 安装失败"
+        exit 1
+    fi
+
+    # 2.4 PHP-FPM 与扩展
+    echo -e "  ${CYAN}>>> [4/4] 正在安装 PHP-FPM 及常用扩展...${NC}"
+    local php_deps="php-fpm php-mysql"
+    if [ "$PHP_REPO_ADDED" = "1" ]; then
+        echo -e "  ${YELLOW}     已启用 PHP 多版本源，将同时安装面板默认使用的 PHP 8.0 及常用扩展${NC}"
+        php_deps="$php_deps php8.0-fpm php8.0-mysql php8.0-curl php8.0-gd php8.0-mbstring php8.0-xml php8.0-zip php8.0-bcmath php8.0-opcache php8.0-intl"
+    fi
+    if apt-get install -y --no-install-recommends $php_deps 2>&1; then
+        print_success "PHP-FPM 及扩展安装完成"
+    else
+        print_error "PHP-FPM 安装失败"
         exit 1
     fi
 

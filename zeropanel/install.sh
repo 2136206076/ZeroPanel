@@ -256,14 +256,44 @@ install_termux() {
         exit 1
     fi
 
-    # 步骤 2: 安装系统依赖
+    # 步骤 2: 安装系统依赖（分组安装，实时显示安装过程）
     print_step 2 $total_steps "安装系统依赖"
-    echo -e "  ${YELLOW}此步骤需下载并安装大量软件包，耗时较长，请耐心等待${NC}"
-    echo -e "  ${CYAN}正在安装 Python、Nginx、MariaDB、PHP-FPM、curl、unzip...${NC}"
-    if pkg install -y python nginx mariadb php-fpm curl unzip zip 2>&1 | tail -n 3; then
-        print_success "系统依赖安装完成"
+    echo -e "  ${YELLOW}此步骤需下载并安装大量软件包，将分组实时显示安装过程，请耐心等待${NC}"
+
+    # 2.1 基础工具与 Python
+    echo -e "  ${CYAN}>>> [1/4] 正在安装基础工具与 Python (curl / unzip / zip / python)...${NC}"
+    if pkg install -y python curl unzip zip 2>&1; then
+        print_success "基础工具与 Python 安装完成"
     else
-        print_error "系统依赖安装失败"
+        print_error "基础工具与 Python 安装失败"
+        exit 1
+    fi
+
+    # 2.2 Web 服务器
+    echo -e "  ${CYAN}>>> [2/4] 正在安装 Web 服务器 Nginx...${NC}"
+    if pkg install -y nginx 2>&1; then
+        print_success "Nginx 安装完成"
+    else
+        print_error "Nginx 安装失败"
+        exit 1
+    fi
+
+    # 2.3 数据库（大包，单独提示）
+    echo -e "  ${CYAN}>>> [3/4] 正在安装 MariaDB 数据库...${NC}"
+    echo -e "  ${YELLOW}      MariaDB 数据包较大，下载安装可能需要数分钟，请耐心等待${NC}"
+    if pkg install -y mariadb 2>&1; then
+        print_success "MariaDB 安装完成"
+    else
+        print_error "MariaDB 安装失败"
+        exit 1
+    fi
+
+    # 2.4 PHP-FPM
+    echo -e "  ${CYAN}>>> [4/4] 正在安装 PHP-FPM...${NC}"
+    if pkg install -y php-fpm 2>&1; then
+        print_success "PHP-FPM 安装完成"
+    else
+        print_error "PHP-FPM 安装失败"
         exit 1
     fi
 
