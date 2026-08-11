@@ -1,5 +1,15 @@
 # ZeroPanel Proot 高级版更新日志
 
+## v2.0.29
+
+### 修复
+
+- **修复 Node.js 运行时安装失败**
+  - v2.0.26 引入超时保护后，`timeout` 后直接跟 `DEBIAN_FRONTEND=noninteractive` 环境变量前缀，被 timeout 当成可执行命令，报「无法运行命令」导致 Node.js 安装失败
+  - 改用 `timeout ... env DEBIAN_FRONTEND=noninteractive ...` 正确传递环境变量
+
+---
+
 ## v2.0.28
 
 ### 修复

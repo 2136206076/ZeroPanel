@@ -403,7 +403,7 @@ install_proot() {
     else
         echo -e "  ${CYAN}正在安装 Node.js，安装过程实时输出如下，请耐心等待${NC}"
         echo -e "  ${YELLOW}若长时间无响应（如网络异常），最多等待 10 分钟后自动跳过${NC}"
-        if timeout 600 DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs 2>&1; then
+        if timeout 600 env DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs 2>&1; then
             print_success "Node.js 安装完成: $(node --version 2>/dev/null)"
         else
             print_warning "Node.js 安装失败或超时，面板仍可使用，但无法创建 Node.js 网站"
