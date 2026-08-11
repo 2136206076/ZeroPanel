@@ -441,9 +441,16 @@ install_proot() {
 
     local extract_tmp=$(mktemp -d)
     if unzip -q "$zip_file" -d "$extract_tmp"; then
-        # zip 顶层目录为 zeropanel-proot，需移动到 /var/lib/zeropanel
+        # 兼容两种 zip 结构：文件位于根目录，或含 zeropanel-proot / zeropanel 顶层目录
         rm -rf "$PANEL_DIR"
-        mv "$extract_tmp/zeropanel-proot" "$PANEL_DIR"
+        mkdir -p "$PANEL_DIR"
+        local src="$extract_tmp"
+        if [ -d "$extract_tmp/zeropanel-proot" ]; then
+            src="$extract_tmp/zeropanel-proot"
+        elif [ -d "$extract_tmp/zeropanel" ]; then
+            src="$extract_tmp/zeropanel"
+        fi
+        cp -a "$src"/. "$PANEL_DIR"/
         print_success "面板部署完成"
     else
         print_error "面板解压失败"

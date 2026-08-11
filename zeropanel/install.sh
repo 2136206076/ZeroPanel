@@ -340,17 +340,26 @@ install_termux() {
         rm -rf "$PANEL_DIR"
     fi
 
-    mkdir -p "$PANEL_DIR"
-
-    if unzip -q "$zip_file" -d "$HOME"; then
+    local extract_tmp=$(mktemp -d)
+    if unzip -q "$zip_file" -d "$extract_tmp"; then
+        # 兼容两种 zip 结构：文件位于根目录，或含 zeropanel / zeropanel-proot 顶层目录
+        rm -rf "$PANEL_DIR"
+        mkdir -p "$PANEL_DIR"
+        local src="$extract_tmp"
+        if [ -d "$extract_tmp/zeropanel" ]; then
+            src="$extract_tmp/zeropanel"
+        elif [ -d "$extract_tmp/zeropanel-proot" ]; then
+            src="$extract_tmp/zeropanel-proot"
+        fi
+        cp -a "$src"/. "$PANEL_DIR"/
         print_success "面板部署完成"
     else
         print_error "面板解压失败"
-        rm -rf "$tmp_dir"
+        rm -rf "$tmp_dir" "$extract_tmp"
         exit 1
     fi
 
-    rm -rf "$tmp_dir"
+    rm -rf "$tmp_dir" "$extract_tmp"
 
     # 步骤 5: 安装 Python 依赖
     print_step 6 $total_steps "安装 Python 依赖"
